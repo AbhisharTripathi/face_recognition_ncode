@@ -1,0 +1,1374 @@
+================================================================================
+SUTRAM FACE RECOGNITION PROJECT — COMPLETE EXPLANATION
+================================================================================
+
+This file explains, in plain and full language, what this project is, how its
+folders and files are arranged, what each file is responsible for, how the
+program flows from start to finish, and which mathematical formulas and
+technical ideas make it work. Every shortened technical term is expanded the
+first time it is used, so the text can be read by someone who is new to face
+recognition systems.
+
+--------------------------------------------------------------------------------
+SECTION 1. WHAT THIS PROJECT IS
+--------------------------------------------------------------------------------
+
+This is a standalone, multi-tenant face recognition service.
+
+"Standalone" means it is its own repository and does not depend on another
+application to run.
+
+"Multi-tenant" means one central server can serve several independent
+organisations, called tenants. Every stored record belongs to exactly one
+tenant, and a tenant can never read another tenant's data. The tenant is
+identified from a signed login token called a JSON Web Token, never from a value
+typed into a request body.
+
+"Face recognition" means the system takes a photograph of a face and decides
+either "this person is already enrolled, and here is who they are" or "this
+person is not in the gallery".
+
+The most important design decision in this project is the split between:
+
+  (1) the CENTRAL BACKEND — a server program that stores identities and makes
+      the final recognition decision, but NEVER receives image pixels; and
+
+  (2) the CLIENT SIDE — a program installed on each kiosk (a self-service
+      machine) that opens the camera, finds the face, straightens and crops the
+      face, converts it into a list of numbers called an embedding, and sends
+      only that list of numbers to the central backend.
+
+Because the central server never sees images, all image processing happens on
+the kiosk. The central server behaves like a "matcher of number lists". This
+protects privacy: a photograph never leaves the kiosk.
+
+There is no web browser, no JavaScript, and no React anywhere. The visible
+operator screen is built with Python's standard graphical user interface
+toolkit called Tkinter. The local inference (the face-processing calculation)
+is plain Python using the ONNX Runtime library, which runs machine-learning
+models stored in the Open Neural Network Exchange file format.
+
+--------------------------------------------------------------------------------
+SECTION 2. GLOSSARY OF HARD TERMS USED IN THIS DOCUMENT
+--------------------------------------------------------------------------------
+
+Anchor
+  A predefined reference position on a grid inside a face detector. The detector
+  predicts how far a face box or a landmark is from each anchor.
+
+ArcFace
+  A particular face-embedding neural network training method. In this project
+  the default embedding model is called "arcface_buffalo_l", which is the
+  InsightFace "w600k_r50" network trained on a large face dataset.
+
+BLOB
+  Binary Large Object. A column type in the SQLite database that stores raw
+  bytes, used here to store an embedding vector compactly.
+
+Buffer (contiguous buffer)
+  A block of computer memory where all values sit next to each other without
+  gaps. Neural-network runtimes require input arrays to be contiguous so they
+  can read them efficiently.
+
+CORS (Cross-Origin Resource Sharing)
+  A browser security rule that decides whether a page from one origin may call
+  an interface on another origin. Even though this project has no browser
+  screen, the rule is configured explicitly as a security hardening measure.
+
+Cosine similarity
+  A number between about minus one and plus one that measures the angle between
+  two vectors. It says how similar their directions are, ignoring their length.
+
+Embedding
+  A fixed-length list of decimal numbers (here 512 numbers) that summarises a
+  face. Two photographs of the same person should produce embedding vectors
+  that point in a similar direction.
+
+Enrolment
+  The act of registering a new person: storing their name, their student
+  identifier, and the embedding of their face.
+
+Gallery
+  The collection of all enrolled embeddings for one tenant. Recognition compares
+  a new probe embedding against this collection.
+
+Inference
+  Running a trained machine-learning model on new input to obtain a result. Here
+  it means running the detector and the embedder on a camera frame.
+
+JSON (JavaScript Object Notation)
+  A human-readable text format for structured data, used for every request and
+  response body in this project.
+
+JSON Web Token (JWT)
+  A signed text token with three parts separated by dots. It carries claims such
+  as which tenant the caller belongs to, and it cannot be forged without the
+  secret key.
+
+Landmark
+  A specific point on a face, such as the centre of an eye or the corner of the
+  mouth. Alignment uses five such points.
+
+L2 norm (Euclidean length)
+  The square root of the sum of the squares of a vector's components. It is the
+  ordinary straight-line length of the vector.
+
+Little-endian
+  A byte order in which the least significant byte of a number is stored first.
+  This project stores every 32-bit floating-point number in little-endian order
+  so that all machines produce identical bytes and identical hashes.
+
+Normalisation (L2 normalisation)
+  Dividing a vector by its own length so that the result has length exactly one.
+  After this, the dot-product of two vectors equals their cosine similarity.
+
+ONNX (Open Neural Network Exchange)
+  An open file format for machine-learning models. "ONNX Runtime" is the engine
+  that executes those model files on the central processing unit.
+
+Preprocessing signature
+  A short text label describing exactly how an image was prepared before the
+  embedding model saw it: input size, colour order, mean and standard
+  deviation. It protects against silently feeding the model the wrong format.
+
+Probe
+  The new face embedding that we want to identify.
+
+SCRFD (Sample and Computation Redistribution Face Detector)
+  The face detector family used by this project. It finds face boxes and five
+  landmarks.
+
+SQLite
+  A small, file-based relational database engine built into Python. It stores
+  data in a single file and needs no separate database server.
+
+Tenant
+  One organisation or customer that uses the service and whose data is kept
+  separate from every other organisation's data.
+
+Threshold
+  The minimum similarity score at which the system accepts a match as "known".
+  Below the threshold, the decision is "unknown".
+
+Webhook
+  An outgoing Hypertext Transfer Protocol request that this server sends to a
+  configured address whenever an identification event happens, so that another
+  system can react to it.
+
+WAL (Write-Ahead Logging)
+  A SQLite mode that improves reliability and allows reading while writing. It
+  keeps a separate log file next to the database file.
+
+--------------------------------------------------------------------------------
+SECTION 3. REPOSITORY STRUCTURE (FOLDER TREE)
+--------------------------------------------------------------------------------
+
+The repository root is the folder that contains this file. The important parts
+are shown below. Generated folders such as __pycache__ (compiled Python cache),
+virtual environments such as .venv311, and the database and model files are
+omitted from the tree because they are not source code.
+
+ncode_sutram_face_recognition/   (the folder is named fr_ncode in this checkout)
+|
++-- AGENTS.md
++-- README.md
++-- use.txt
++-- info.txt                       (this file)
++-- .gitignore
+|
++-- backend/                       CENTRAL SERVER (embeddings in, identity out)
+|   +-- requirements.txt
+|   +-- scripts/
+|   |   +-- dev_token.py
+|   +-- app/
+|   |   +-- __init__.py
+|   |   +-- main.py
+|   |   +-- config.py
+|   |   +-- source_ref.py
+|   |   +-- auth/
+|   |   |   +-- __init__.py
+|   |   |   +-- jwt.py
+|   |   +-- api/
+|   |   |   +-- __init__.py
+|   |   |   +-- routes.py
+|   |   +-- db/
+|   |   |   +-- __init__.py
+|   |   |   +-- sqlite.py
+|   |   +-- recognition/
+|   |   |   +-- __init__.py
+|   |   |   +-- validate.py
+|   |   |   +-- identify.py
+|   |   +-- webhook/
+|   |   |   +-- __init__.py
+|   |   |   +-- dispatcher.py
+|   |   +-- eval/
+|   |       +-- __init__.py
+|   |       +-- report.py
+|   +-- data/
+|   |   +-- gallery.sqlite3        (generated at runtime, git-ignored)
+|   +-- tests/
+|       +-- conftest.py
+|       +-- test_api.py
+|       +-- test_recognition.py
+|
++-- client_side/                   KIOSK APPLICATION (Python 3.11 only)
+    +-- requirements.txt
+    +-- scripts/
+    |   +-- copy_models.py
+    |   +-- verify_model.py
+    +-- app/                       LOCAL INFERENCE SERVICE + CACHE + API CLIENT
+    |   +-- __init__.py
+    |   +-- main.py
+    |   +-- config.py
+    |   +-- pipeline.py
+    |   +-- client.py
+    |   +-- api/
+    |   |   +-- __init__.py
+    |   |   +-- routes.py
+    |   +-- cache/
+    |   |   +-- __init__.py
+    |   |   +-- embedding_cache.py
+    |   +-- vision/
+    |       +-- __init__.py
+    |       +-- spec.py
+    |       +-- registry.py
+    |       +-- align.py
+    |       +-- detector.py
+    |       +-- embedder.py
+    +-- ui/                        OPERATOR-FACING TKINTER APPLICATION
+    |   +-- __init__.py
+    |   +-- desktop.py
+    |   +-- live_overlay.py
+    +-- models/                    (ONNX model files, git-ignored)
+    |   +-- det_500m.onnx
+    |   +-- w600k_r50.onnx
+    +-- data/
+    |   +-- cache.sqlite3          (generated at runtime, git-ignored)
+    +-- tests/
+        +-- conftest.py
+        +-- test_api.py
+        +-- test_vision.py
+        +-- test_cache.py
+        +-- test_live_overlay.py
+
+--------------------------------------------------------------------------------
+SECTION 4. ROLE OF EVERY FILE
+--------------------------------------------------------------------------------
+
+The explanation below walks through each file and says what it is for, which
+important classes and functions it contains, and how it fits into the whole.
+
+--------------------------------------------------------------------------------
+4.1 ROOT-LEVEL FILES
+--------------------------------------------------------------------------------
+
+AGENTS.md
+  The architectural plan and the authoritative project contract. It records the
+  confirmed design decisions (client-side inference, embedding-only backend,
+  Tkinter user interface), the environment variables, the data flow, the
+  database schema, the interface contracts, the inherited optimisation rules
+  from a separate benchmark project called "cvfr_dataset", the configuration
+  reference, the milestones, and the optional read-only reference bridge. When
+  documentation and code disagree, this file explains the intended design.
+
+README.md
+  A short human-friendly guide. It summarises the architecture and gives the
+  PowerShell commands needed to create virtual environments, install packages,
+  copy the models, mint a development token, start the central server, start the
+  client user interface, start the optional loopback server, and run the tests.
+  It also describes the live webcam behaviour.
+
+use.txt
+  A small convenience file holding the development tenant name and a
+  pre-generated development JSON Web Token (CLIENT_JWT). It is used so that the
+  operator interface can authenticate to the local central server during
+  development. It is not production secrets management.
+
+info.txt
+  This document.
+
+.gitignore
+  Tells the version-control system which files should not be committed. It
+  excludes Python cache files, virtual environments, the local databases
+  (backend/data and client_side/data), and the machine-learning model files
+  (client_side/models), because those are generated or machine-specific.
+
+--------------------------------------------------------------------------------
+4.2 CENTRAL BACKEND (backend/)
+--------------------------------------------------------------------------------
+
+backend/requirements.txt
+  The list of Python packages the central server needs: FastAPI (the web
+  framework), Uvicorn (the server that runs FastAPI), NumPy (numerical arrays),
+  PyJWT (JSON Web Token creation and verification), Pydantic (request and
+  response data validation), HTTPX (outgoing webhook HTTP calls), and Pytest
+  (the testing framework). Notably absent are ONNX Runtime, OpenCV and PyTorch,
+  because the central server must never load an image or run a face model.
+
+backend/app/__init__.py
+  Empty marker file that makes the "app" directory a Python package so it can be
+  imported as "app".
+
+backend/app/main.py
+  The application factory. The function create_app builds the FastAPI
+  application. During startup (the lifespan context) it creates the database
+  wrapper, the authentication object, the embedding validator, the gallery
+  identifier, and the webhook dispatcher, and stores them on the application
+  state so every request can reach them. It installs the CORS middleware with
+  an explicit origin allowlist, includes the API router, and registers error
+  handlers that convert internal exceptions into the correct HTTP status codes:
+  authentication errors become 401 or 403, validation errors become 422,
+  duplicate identities become 409, unknown tenants become 403, and missing
+  authentication configuration becomes 500. It also warns at startup when no
+  webhook address is configured.
+
+backend/app/config.py
+  Defines the Settings data class that holds every configurable value of the
+  central server, and the load_settings function that reads those values from
+  environment variables with sensible defaults. Important values include the
+  JWT secret or the JSON Web Key Set address, the database path, the CORS
+  allowlist, the active embedder name, the expected embedding dimension (512),
+  the preprocessing signature, the cosine threshold, the norm tolerance, the
+  chance level, the webhook settings, and the gallery version time-to-live.
+
+  Note: the Settings class shows a placeholder default of 0.60 for the cosine
+  threshold, but load_settings uses 0.42 when the environment variable
+  COSINE_THRESHOLD is not set. The value actually used at runtime is therefore
+  0.42 unless overridden. This value is a starting placeholder and must be
+  recalibrated on real tenant data.
+
+backend/app/source_ref.py
+  An optional, strictly read-only bridge to the separate benchmark project
+  called "cvfr_dataset". It lets offline tools read a fixed allowlist of text
+  artefacts (the SCFace manifest, the landmark text file, the model specification
+  source files as text, and generated results tables) for calibration and
+  reporting. Every path is resolved inside the configured root, checked against
+  the allowlist, and opened read-only. It never imports or executes code from
+  that project. If the project is absent, it returns nothing and callers fall
+  back to the constants documented in AGENTS.md. An explicitly configured path
+  that does not exist is treated as a hard error.
+
+backend/app/auth/__init__.py
+  Package marker for the authentication subpackage.
+
+backend/app/auth/jwt.py
+  Implements JSON Web Token authentication. The JWTAuth class decodes a token
+  using either a shared secret (symmetric algorithms such as HS256) or a public
+  key fetched from a JSON Web Key Set address (asymmetric algorithms such as
+  RS256 and ES256). It optionally checks the audience and issuer claims. It then
+  reads the tenant identifier claim (by default "tenant_id"), confirms that the
+  tenant exists in the database, and returns the tenant identifier. The
+  require_tenant dependency extracts the "Bearer" token from the Authorization
+  header and calls the decoder. The tenant can only come from the token, which
+  is the core of tenant isolation.
+
+backend/app/api/__init__.py
+  Package marker for the API subpackage.
+
+backend/app/api/routes.py
+  Defines every central HTTP route and the request data models. The routes are:
+    GET  /health                  — liveness plus the highest gallery version.
+    GET  /v1/models               — the expected embedder, dimension, signature,
+                                    threshold, and chance level.
+    GET  /v1/gallery/version      — the tenant's current gallery version.
+    POST /v1/enroll               — validate and store a new identity embedding.
+    POST /v1/identify             — search the tenant gallery, store an event,
+                                    and queue a webhook.
+    GET  /v1/events               — recent events for the tenant.
+    GET  /v1/webhook/status       — delivery status for one event.
+  Every route except /health requires a valid token. The request models enforce
+  field lengths and a 64-character hexadecimal SHA-256 image hash. Responses
+  never contain image bytes and never echo the embedding back.
+
+backend/app/db/__init__.py
+  Package marker for the database subpackage.
+
+backend/app/db/sqlite.py
+  The database layer. It contains:
+    - The database schema (tenants, identities, events, webhook_deliveries) and
+      indexes, created if they do not exist.
+    - vector_to_blob and blob_to_vector, which convert a NumPy vector to and
+      from canonical little-endian 32-bit floating-point bytes.
+    - The Database class, a small thread-safe wrapper around SQLite that enables
+      Write-Ahead Logging, foreign keys, and a busy timeout.
+  The Database class provides: ensure_tenant (idempotent development seeding),
+  get_tenant, gallery_version, max_gallery_version, bump_gallery_version,
+  insert_identity (which turns duplicate-key errors into a dedicated exception),
+  load_gallery (which returns a contiguous matrix of all tenant embeddings plus
+  their identity records in a fixed order), insert_event, insert_delivery,
+  update_delivery, get_delivery, list_events, and identities_without_embeddings
+  (used only by offline evaluation).
+
+backend/app/recognition/__init__.py
+  Package marker for the recognition subpackage.
+
+backend/app/recognition/validate.py
+  Validates an incoming embedding before it is stored or searched. It checks
+  that the model identifier matches the active embedder, that the dimension is
+  the expected value, that the preprocessing signature matches, that the vector
+  is a flat list of the right length, that every value is finite, and that the
+  vector is already L2-normalised within a small tolerance. It deliberately
+  does NOT re-normalise, because the client is trusted to send a unit vector.
+  The helper embedding_sha256 computes the SHA-256 hash of the canonical
+  little-endian 32-bit bytes of a vector.
+
+backend/app/recognition/identify.py
+  Implements the actual recognition decision. The GalleryIdentifier class keeps
+  an in-memory per-tenant cache of the gallery matrix. On each request it loads
+  the matrix only if the gallery version changed or the cached copy is older
+  than the configured time-to-live. It multiplies the gallery matrix by the
+  probe vector to obtain all cosine similarities at once, takes the highest
+  score, and decides "known" when that score is at least the threshold, else
+  "unknown". It returns an IdentificationResult with the decision, identity,
+  similarity, threshold, gallery version, and chance level. It also exposes
+  invalidate so a newly enrolled identity immediately triggers a reload.
+
+backend/app/webhook/__init__.py
+  Package marker for the webhook subpackage.
+
+backend/app/webhook/dispatcher.py
+  Delivers event notifications without slowing down the identification response.
+  The enqueue method creates a delivery row in the database and returns its
+  identifier. If no webhook address is configured, it logs the payload and
+  leaves the delivery pending with a clear reason. The deliver method is run as
+  a FastAPI background task after the response is sent; it serialises the
+  payload to JSON, adds the event identifier header, and, when a secret is
+  configured, adds an HMAC-SHA256 signature header. It retries up to the
+  configured number of attempts with exponential backoff and records the final
+  status, attempt count, and last error. The payload never contains the
+  embedding.
+
+backend/app/eval/__init__.py
+  Package marker for the offline evaluation subpackage.
+
+backend/app/eval/report.py
+  An offline reporting tool, not part of the request path. It prints the
+  inherited SCFace verification metrics (area under the curve, equal error
+  rate, and true accept rate at a false accept rate of 0.1 percent) for a chosen
+  embedder. When the reference project is present, it averages the generated
+  result tables by distance; otherwise it prints the snapshot constants recorded
+  in AGENTS.md. It also prints the chance level derived from the SCFace
+  manifest.
+
+backend/scripts/dev_token.py
+  A development helper that seeds a tenant into the database and prints a signed
+  JSON Web Token valid for a chosen number of days, using the configured shared
+  secret. It prints the token in the form "CLIENT_JWT=..." so it can be copied
+  into the client environment. It must never be used to mint production tokens.
+
+backend/data/gallery.sqlite3
+  The central database file. It is created automatically on first startup and is
+  excluded from version control. It holds tenants, identities, events, and
+  webhook deliveries.
+
+backend/tests/conftest.py
+  Shared test fixtures for the backend. It builds a temporary application with a
+  temporary database and two tenants, mints test tokens, and provides helper
+  functions that create one-hot unit vectors and standard enrolment and
+  identification request bodies.
+
+backend/tests/test_api.py
+  End-to-end tests of the embedding-only central interface: enrol, identify a
+  known person, check that events are stored, check tenant isolation, and check
+  that responses never contain image or embedding data.
+
+backend/tests/test_recognition.py
+  Unit tests for embedding validation, canonical hashing, gallery search, and
+  the read-only source bridge.
+
+--------------------------------------------------------------------------------
+4.3 CLIENT SIDE (client_side/)
+--------------------------------------------------------------------------------
+
+client_side/requirements.txt
+  The list of Python packages for the kiosk application: FastAPI and Uvicorn
+  (optional loopback interface), NumPy, ONNX Runtime (model execution), OpenCV
+  headless (image resizing, colour conversion, warping, drawing), Pillow (image
+  loading and display), HTTPX (calls to the central server), and Pytest. Tkinter
+  itself is part of the standard library and is not listed.
+
+client_side/scripts/copy_models.py
+  An install-time helper. It copies the two required Open Neural Network
+  Exchange model files (det_500m.onnx and w600k_r50.onnx) from the read-only
+  reference project into client_side/models. It computes SHA-256 hashes of the
+  source and the copy and verifies that they match, so a corrupted copy is
+  detected. It never modifies the source project.
+
+client_side/scripts/verify_model.py
+  A "smoke gate" that must pass before switching detector or embedder. It loads
+  one real image, runs the full pipeline, and prints the detector, embedder,
+  colour order, dimension, signature, vector length, latency, and crop shape.
+  It fails loudly if the dimension or signature is wrong or if the vector is not
+  unit length. This catches the very common silent mistake of using the wrong
+  colour channel order.
+
+client_side/app/__init__.py
+  Package marker for the local inference service.
+
+client_side/app/config.py
+  Defines ClientSettings and load_client_settings. It holds the loopback host and
+  port, the model directory, the cache database path, the detector short side,
+  the CORS allowlist, the central server address, the client token, the local
+  tenant key, the detector and embedder names, the expected dimension, the
+  preprocessing signature, the cosine threshold, the ONNX thread counts, and the
+  maximum accepted image size.
+
+client_side/app/pipeline.py
+  The heart of local inference. It defines the InferResult data structure and the
+  Pipeline class. The infer_frame method takes a camera frame as a NumPy array
+  in blue-green-red channel order and performs these steps: validate the frame,
+  select the detector and embedder (loading them lazily), run detection at the
+  configured short side, choose the single detection with the highest confidence,
+  align the face using the five landmarks, convert the colour order if the
+  embedder expects red-green-blue, run the embedder, verify the output shape and
+  data type, compute the canonical embedding hash, and return the embedding,
+  the aligned crop, the detection, identifiers, the signature, and the latency
+  in milliseconds. It raises a frame error for bad input, a no-face error when
+  nothing is detected, and a model-not-ready error when a model file is missing
+  or returns an unusable output. It is stateless with respect to identity: it
+  holds no gallery, no tenant, and no token.
+
+client_side/app/main.py
+  The factory for the optional loopback FastAPI application. It refuses to start
+  unless the bind address is a loopback address (127.0.0.1, localhost, or the
+  Internet Protocol version 6 loopback ::1), creates the cache and pipeline,
+  installs CORS with an explicit allowlist, includes the routes, and maps the
+  pipeline exceptions to the correct HTTP status codes.
+
+client_side/app/client.py
+  The HTTPX client that talks to the central backend. It attaches the Bearer
+  token to every protected call, exposes health, gallery_version, enroll, and
+  identify methods, and converts non-success responses into a clear error that
+  carries the status code. It is the only place in the client that knows how to
+  speak to the central server.
+
+client_side/app/api/__init__.py
+  Package marker for the loopback interface subpackage.
+
+client_side/app/api/routes.py
+  The optional loopback HTTP interface used by tools and tests. It provides:
+    GET  /health            — status, configured detector and embedder, and
+                              whether the models are loaded.
+    GET  /v1/models         — the model catalogue with support and file-presence
+                              flags.
+    POST /v1/infer          — decode a base64 image, run the pipeline, and
+                              return the embedding, hash, aligned crop, detection,
+                              and latency.
+    POST /v1/cache/lookup   — local cache lookup for a probe embedding.
+    POST /v1/cache/clear    — clear cached rows, used by the user-interface
+                              button.
+  It decodes images safely, rejects invalid base64, rejects empty or oversized
+  images, and returns a frame error (HTTP 422) for unreadable images.
+
+client_side/app/cache/__init__.py
+  Package marker for the local cache subpackage.
+
+client_side/app/cache/embedding_cache.py
+  The local recognition cache. It defines the SQLite schema for the cache table
+  and a small metadata table, the CacheHit result object, the embedding_hash
+  helper, and the EmbeddingCache class. The class keeps an in-memory contiguous
+  matrix of cached embeddings per tenant and model, computes all cosine
+  similarities with one matrix multiplication, and returns a hit only when the
+  highest score is at least the threshold AND the cached gallery version matches
+  the current version. It stores new known embeddings with upsert, deletes rows
+  from older gallery versions with invalidate_older, clears rows by tenant or
+  model with clear, and automatically wipes a model's rows when its dimension or
+  preprocessing signature changes so stale hits are impossible.
+
+client_side/app/vision/__init__.py
+  Package marker for the vision subpackage.
+
+client_side/app/vision/spec.py
+  Declarative model descriptions. DetectorSpec describes a detector (name, kind,
+  weight file, source, licence, notes, alignment multiple). ModelSpec describes
+  an embedder (name, kind, input size, dimension, colour order, mean, standard
+  deviation, weight file, training set, licence, preprocessing signature, and
+  notes). Adding a new model means adding one description and one adapter,
+  without changing the user interface or the central server.
+
+client_side/app/vision/registry.py
+  The catalogue of known detectors and embedders, keyed by short identifiers.
+  It declares five detectors and six embedders, but only marks the ones that
+  actually have adapters in this build as supported: detectors scrfd_500m and
+  scrfd_10g, and embedders arcface_buffalo_l and arcface_w600k_mbf. Unsupported
+  entries are still listed so the interface can report them honestly instead of
+  silently falling back. It also builds the informational model catalogue
+  response, including whether each weight file is present on the machine.
+
+client_side/app/vision/detector.py
+  The face detector implementation. It defines the Detection data structure, the
+  FaceDetector protocol, image resizing, anchor-centre generation, box and
+  landmark decoding, non-maximum suppression, and the ScrfdDetector class. The
+  detector resizes the frame so its shorter side equals the configured size
+  (default 320 pixels, rounded up to a multiple of 32), converts it to a
+  normalised red-green-blue blob, runs the ONNX model on the central processing
+  unit, decodes scores, box distances, and landmark distances for three feature
+  stride levels (8, 16, and 32) with two anchors per location, applies
+  non-maximum suppression, maps coordinates back to the original image, clips
+  boxes to the image bounds, sorts by confidence, and returns the faces. It
+  raises a clear error when the model file is missing or the model is not
+  supported.
+
+client_side/app/vision/embedder.py
+  The embedding implementation. It defines the Embedder protocol, an error type,
+  and the OnnxEmbedder class. It resizes the aligned crop to the model input
+  size if needed, normalises pixel values using the model's mean and standard
+  deviation, rearranges the array to the channel-first layout that ONNX expects,
+  runs the model, checks the output dimension, computes the length, divides by
+  that length so the vector has unit length, and verifies that the result is
+  finite and unit length. This unit-length guarantee is what makes the later
+  dot-product equal to the cosine similarity.
+
+client_side/app/vision/align.py
+  The five-point alignment implementation. It defines the canonical ArcFace
+  five-point template, an alignment error type, a template scaler for sizes
+  other than 112 pixels, the Umeyama two-dimensional similarity-transform
+  estimator, and the align_face function. align_face validates the frame and
+  landmarks, rejects landmarks that are too close together, estimates the
+  transform that maps the detected landmarks onto the canonical template, and
+  warps the image into a square crop. Alignment is deliberately performed
+  outside the neural network so that every embedder receives the same
+  deterministic crop.
+
+client_side/ui/__init__.py
+  Package marker for the user-interface package.
+
+client_side/ui/desktop.py
+  The visible Tkinter operator application. It contains:
+    - decode_image_bytes: load an image file into a blue-green-red array.
+    - The FaceRecognitionApp class with an Enrol tab and an Identify tab.
+    - A background-job pattern so long inference work never freezes the window.
+    - The shared identify path: run inference, try the local cache first, call
+      the central server only on a miss, update the cache, and display results.
+    - A "Clear recognition cache" button.
+    - A "Check local service" button that calls the loopback health route.
+    - Live webcam recognition with a capture thread, a recognition thread, and a
+      renderer thread, drawing the top-1 face box and label on the video.
+    - The aligned crop preview returned by the local pipeline.
+  The raw frame is never sent to the central server.
+
+client_side/ui/live_overlay.py
+  Pure helper functions for the live video overlay, with no Tkinter dependency so
+  they are easy to test. format_overlay_label builds the text ("UNKNOWN" for a
+  rejection, otherwise the student identifier, the name, and the similarity).
+  draw_top1_overlay draws the coloured rectangle and the label onto the frame.
+  fit_frame_to_box letterboxes the entire frame into the available panel size
+  without cropping or stretching, filling the spare space with black bars.
+
+client_side/models/det_500m.onnx
+  The SCRFD-500M face detector weights, copied at install time.
+
+client_side/models/w600k_r50.onnx
+  The ArcFace ResNet-50 face embedder weights, copied at install time.
+
+client_side/data/cache.sqlite3
+  The local recognition cache database, created automatically and excluded from
+  version control.
+
+client_side/tests/conftest.py
+  Client test fixtures. It provides a temporary settings object and fake vision
+  adapters (a fake detector and a fake embedder) so tests run without the real
+  model files.
+
+client_side/tests/test_api.py
+  Tests for the loopback interface using injected fake vision adapters.
+
+client_side/tests/test_vision.py
+  Tests for the alignment transform and the pipeline output (embedding, crop, and
+  hash).
+
+client_side/tests/test_cache.py
+  Tests for cache hits, misses, gallery-version invalidation, clearing, and the
+  automatic wipe when the signature changes.
+
+client_side/tests/test_live_overlay.py
+  Tests for the overlay label, the rectangle colour (green for known, red for
+  unknown), and the letterbox fitting.
+
+--------------------------------------------------------------------------------
+SECTION 5. HOW THE PROGRAM FLOWS
+--------------------------------------------------------------------------------
+
+This section follows the data from the moment a process starts to the moment a
+decision is shown and stored.
+
+--------------------------------------------------------------------------------
+5.1 STARTUP
+--------------------------------------------------------------------------------
+
+CENTRAL BACKEND STARTUP
+  1. The environment is read into a Settings object.
+  2. The application factory validates that a token secret or a key-set address
+     exists; otherwise it refuses to start.
+  3. The database file is opened, Write-Ahead Logging and foreign keys are
+     enabled, and the schema is created if needed.
+  4. The authentication object, validator, gallery identifier, and webhook
+     dispatcher are created and attached to the application.
+  5. The CORS middleware and the routes are installed.
+  6. A warning is logged if no webhook address is configured.
+
+CLIENT STARTUP
+  1. The operator runs client_side/ui/desktop.py with the client virtual
+     environment.
+  2. The user interface reads the client settings, creates the pipeline, the
+     local cache, and the central client.
+  3. The pipeline does not load the models yet; they are loaded lazily on the
+     first frame so startup stays fast.
+  4. The window opens on the Enrol tab.
+
+--------------------------------------------------------------------------------
+5.2 ENROLMENT FLOW (REGISTERING A NEW PERSON)
+--------------------------------------------------------------------------------
+
+  1. The operator selects an image file and enters a name and a student
+     identifier on the Enrol tab.
+  2. The user interface reads the raw file bytes and computes the SHA-256 image
+     hash.
+  3. The frame is decoded into a blue-green-red array and sent to the in-process
+     pipeline.
+  4. The pipeline detects faces at the configured short side, keeps the single
+     highest-confidence face, aligns it to the canonical template, converts the
+     colour order if required, and produces a unit-length 512-number embedding.
+  5. The pipeline also returns the aligned crop, which the user interface shows
+     as a preview. The crop is generated on the client and never sent to the
+     server.
+  6. The user interface builds a JSON enrolment request containing the name, the
+     student identifier, the model identifier, the dimension, the preprocessing
+     signature, the image hash, and the embedding list.
+  7. The request is sent to POST /v1/enroll with the Bearer token.
+  8. The central server extracts the tenant from the token, validates the
+     embedding (model, dimension, signature, finiteness, unit length), and
+     stores the identity with the embedding as a compact binary value.
+  9. The database enforces uniqueness of the student identifier, the image hash,
+     and the embedding hash within the tenant; duplicates are rejected with
+     HTTP 409.
+ 10. The tenant's gallery version is incremented, the in-memory gallery cache for
+     that tenant is invalidated, and the new version is returned.
+ 11. The user interface updates its known gallery version and shows a
+     confirmation.
+
+--------------------------------------------------------------------------------
+5.3 IDENTIFICATION FLOW (RECOGNISING A PERSON)
+--------------------------------------------------------------------------------
+
+  1. The operator chooses an image or captures a webcam frame on the Identify
+     tab.
+  2. The frame is sent to the in-process pipeline, which returns the embedding,
+     the aligned crop, the detection box, the identifiers, and the latency.
+  3. Before any network call, the user interface asks the LOCAL CACHE whether a
+     sufficiently similar embedding is already known:
+       a. It computes the cosine similarity between the new probe and every
+          cached embedding for this tenant and model using one matrix
+          multiplication.
+       b. It takes the highest score.
+       c. If that score is at least the threshold AND the cached gallery version
+          equals the latest known version, it returns the cached identity
+          immediately. No central request is made. This is the fast path.
+  4. If the cache misses, the client sends POST /v1/identify with the embedding
+     and metadata. No pixels are sent.
+  5. The central server validates the embedding, loads the tenant gallery into a
+     contiguous matrix if needed, computes all similarities with one matrix
+     multiplication, picks the highest, and compares it with the threshold.
+  6. The decision is "known" when the similarity is at least the threshold,
+     otherwise "unknown".
+  7. The central server writes an event row (decision, similarity, threshold,
+     model, detector, image hash, camera, capture time, and latency), then
+     queues a webhook delivery as a background task so the response is not
+     delayed.
+  8. The response contains the decision, the identity fields (or null), the
+     similarity, the threshold, the gallery version, the event identifier,
+     whether a webhook was queued, and the chance level. It contains no crop and
+     no embedding.
+  9. On the client, if the decision is "known", the probe embedding is stored in
+     the local cache together with the identity and the current gallery version.
+     If the server reported a newer gallery version, cache rows from older
+     versions are deleted and the local version is updated.
+ 10. The user interface displays the decision, name, similarity, threshold,
+     latency, data source, and the aligned crop.
+
+--------------------------------------------------------------------------------
+5.4 LIVE WEBCAM FLOW
+--------------------------------------------------------------------------------
+
+  1. The operator presses "Start live recognition". The camera is opened, with a
+     fallback if the first backend fails.
+  2. Three threads run together:
+       - A capture thread continuously reads frames and keeps only the newest one,
+         so the video stays smooth even when inference is slow.
+       - A recognition thread takes the newest frame, encodes it to bytes for the
+         image hash, runs the pipeline, and resolves the identity using the same
+         cache-first logic. It never touches user-interface widgets.
+       - The main user-interface thread periodically draws the most recent result
+         onto the most recent frame and updates the labels.
+  3. If the result is "known", a green rectangle and the student identifier,
+     name, and similarity are drawn; otherwise a red rectangle labelled
+     "UNKNOWN" is drawn.
+  4. The frame is letterboxed into the panel so it is never cropped or
+     stretched, and it re-fits automatically when the window is resized.
+  5. Pressing "Stop live recognition" signals the threads to stop, waits briefly
+     for them, and releases the camera.
+
+--------------------------------------------------------------------------------
+5.5 WEBHOOK FLOW
+--------------------------------------------------------------------------------
+
+  1. After an event row is committed, the dispatcher creates a delivery row with
+     status "pending".
+  2. A background task builds the JSON payload (event identifier, tenant,
+     decision, identity, similarity, threshold, model, camera, capture time, and
+     server timestamp) and sends it to the configured address.
+  3. When a secret is configured, the dispatcher signs the exact request body
+     with HMAC-SHA256 and sends the signature in a header.
+  4. On a success status the delivery is marked "delivered". On a failure it is
+     retried with exponential backoff until the maximum attempt count, then
+     marked "failed" with the last error.
+  5. If no address is configured, the payload is logged and the delivery stays
+     pending with a clear reason.
+
+--------------------------------------------------------------------------------
+5.6 CACHE INVALIDATION FLOW
+--------------------------------------------------------------------------------
+
+  - When an identity is enrolled, the central gallery version increases.
+  - Each client remembers the latest version it has seen.
+  - A cached embedding is only trusted if its stored gallery version equals the
+    current version. Otherwise it is treated as a miss.
+  - When the client learns of a newer version, it deletes cached rows from older
+    versions.
+  - If the model, dimension, or preprocessing signature changes, the affected
+    cache rows are deleted automatically.
+  - The operator can also press "Clear recognition cache" to delete every cached
+    row and the in-memory matrix.
+
+--------------------------------------------------------------------------------
+SECTION 6. IMPORTANT FORMULAS AND CONCEPTS
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+6.1 IMAGE COORDINATES AND RESIZING
+--------------------------------------------------------------------------------
+
+The detector resizes the input so that its shorter side equals a target size S
+(default 320 pixels), rounding each resulting dimension up to a multiple of 32:
+
+    scale = S / min(height, width)
+    new_width  = ceil(width  * scale / 32) * 32
+    new_height = ceil(height * scale / 32) * 32
+
+The horizontal and vertical scale factors are:
+
+    scale_x = new_width / width
+    scale_y = new_height / height
+
+After detection, box and landmark coordinates are divided by these factors to
+map them back to the original image.
+
+Why this matters: detecting on a smaller image is much faster, and detecting on
+a fixed short side makes results reproducible across different camera
+resolutions.
+
+--------------------------------------------------------------------------------
+6.2 DETECTOR DECODING
+--------------------------------------------------------------------------------
+
+SCRFD predicts, for each anchor, a confidence score, four distances from the
+anchor centre to the box edges, and ten distances that encode five landmarks.
+
+Anchor centres are the grid coordinates multiplied by the stride. Each grid
+location has two anchors:
+
+    centre_x = grid_x * stride
+    centre_y = grid_y * stride
+
+Distance-to-box conversion (left, top, right, bottom distances d0..d3):
+
+    x1 = centre_x - d0
+    y1 = centre_y - d1
+    x2 = centre_x + d2
+    y2 = centre_y + d3
+
+Distance-to-landmark conversion, for each landmark with offsets (dx, dy):
+
+    landmark_x = centre_x + dx
+    landmark_y = centre_y + dy
+
+The predicted offsets are multiplied by the stride before conversion because the
+network predicts them in feature-map units.
+
+If a model exports raw logits instead of probabilities (values greater than
+one), the code converts them with the logistic sigmoid:
+
+    probability = 1 / (1 + exp(-score))
+
+--------------------------------------------------------------------------------
+6.3 INTERSECTION OVER UNION AND NON-MAXIMUM SUPPRESSION
+--------------------------------------------------------------------------------
+
+Many overlapping boxes are predicted for the same face. Non-maximum suppression
+keeps the best ones.
+
+Intersection over union for two boxes A and B:
+
+    intersection = max(0, min(Ax2, Bx2) - max(Ax1, Bx1))
+                 * max(0, min(Ay2, By2) - max(Ay1, By1))
+    union = area(A) + area(B) - intersection
+    IoU = intersection / union
+
+The suppression procedure:
+  1. Sort all boxes by confidence, highest first (stable order for determinism).
+  2. Keep the highest-scoring box.
+  3. Discard every remaining box whose IoU with the kept box is greater than the
+     suppression threshold (default 0.4).
+  4. Repeat with the next highest remaining box.
+
+The project then chooses the single face with the highest confidence as the
+"top-1" face. It never uses a known identity or ground-truth box to choose a
+face.
+
+--------------------------------------------------------------------------------
+6.4 FIVE-POINT ALIGNMENT (UMEYAMA SIMILARITY TRANSFORM)
+--------------------------------------------------------------------------------
+
+Alignment makes every face land in the same position and scale before the
+embedding model sees it. The canonical ArcFace template for a 112 by 112 crop is:
+
+    left eye:            (38.2946, 51.6963)
+    right eye:           (73.5318, 51.5014)
+    nose tip:            (56.0252, 71.7366)
+    left mouth corner:   (41.5493, 92.3655)
+    right mouth corner:  (70.7299, 92.2041)
+
+For a different output size, every template coordinate is multiplied by
+size / 112.
+
+The Umeyama method estimates the rotation, uniform scale, and translation that
+best map the detected five points onto these template points. Let the source
+points be s_i and the destination points be d_i, with n points:
+
+    mean_s = (1/n) * sum(s_i)
+    mean_d = (1/n) * sum(d_i)
+    centred_s_i = s_i - mean_s
+    centred_d_i = d_i - mean_d
+
+    variance_s = (1/n) * sum( |centred_s_i|^2 )
+
+    covariance = (1/n) * sum( centred_d_i * transpose(centred_s_i) )
+
+Take the singular value decomposition of the covariance:
+
+    covariance = U * S * transpose(V)
+
+Build the rotation, reflecting the last axis if the raw product would flip the
+image:
+
+    R = U * transpose(V)
+    if determinant(R) < 0: negate the last column of U before forming R
+
+Compute the scale and translation:
+
+    scale = trace(S) / variance_s
+    translation = mean_d - scale * R * mean_s
+
+The resulting two-by-three affine matrix is:
+
+    M = [ scale * R  |  translation ]
+
+OpenCV's warpAffine applies this matrix to produce the aligned crop. The code
+rejects landmarks whose eyes are closer than two pixels, because such a
+transform would be unstable.
+
+Why alignment is outside the model: it guarantees that every embedder, whether
+ArcFace, AdaFace, MagFace, or FaceNet, receives the same deterministic crop
+derived only from detector landmarks.
+
+--------------------------------------------------------------------------------
+6.5 PIXEL NORMALISATION AND CHANNEL ORDER
+--------------------------------------------------------------------------------
+
+The embedder normalises each pixel channel value v with the model's mean and
+standard deviation:
+
+    normalised = (v - mean) / std
+
+For the default model, mean is 127.5 and std is 127.5, so a value in the range
+zero to 255 becomes a value in the range about minus one to plus one.
+
+Channel order is a silent failure mode. The default ArcFace model expects
+red-green-blue order. AdaFace and MagFace expect blue-green-red order. If the
+wrong order is used, the model still returns a well-formed vector, but the
+accuracy collapses because the learned colours are swapped. The code therefore
+records the expected order in the model description, converts when needed, and
+the verify-model script checks it during installation.
+
+The array layout is also converted from height-width-channel to
+channel-height-width and made contiguous, because the neural-network runtime
+requires a contiguous channel-first buffer. A transposed NumPy array is only a
+view with gaps in memory; "ascontiguousarray" creates a real packed buffer.
+
+--------------------------------------------------------------------------------
+6.6 EMBEDDING AND L2 NORMALISATION
+--------------------------------------------------------------------------------
+
+The embedding model outputs a vector x of 512 numbers. Its L2 (Euclidean) length
+is:
+
+    ||x|| = sqrt( sum_i x_i^2 )
+
+Normalisation divides every component by the length:
+
+    x_normalised = x / ||x||
+
+After this, ||x_normalised|| = 1.
+
+The code rejects a vector whose length is not finite or is at most 1e-12, then
+verifies that the normalised vector is finite and has length approximately one.
+
+Why normalise: after both vectors have unit length, the cosine similarity equals
+their plain dot product, which is a single fast matrix multiplication.
+
+--------------------------------------------------------------------------------
+6.7 COSINE SIMILARITY AND THE DECISION RULE
+--------------------------------------------------------------------------------
+
+The cosine similarity between two vectors a and b is:
+
+    cosine(a, b) = (a dot b) / ( ||a|| * ||b|| )
+
+When both vectors already have unit length, this simplifies to:
+
+    cosine(a, b) = a dot b = sum_i a_i * b_i
+
+A value near one means the vectors point in almost the same direction (very
+similar faces); a value near zero means they are unrelated; a negative value
+means they point in opposite directions.
+
+Recognition computes the similarity of the probe against every gallery vector
+at once by multiplying the gallery matrix (one row per identity) by the probe
+vector. It selects the index of the maximum score. The decision is:
+
+    decision = "known"    if max_similarity >= threshold
+    decision = "unknown"  otherwise
+
+The threshold is the single most important tuning value. If it is too low, the
+system accepts strangers (false accepts). If it is too high, it rejects real
+people (false rejects). The starting value of 0.42 is a placeholder derived from
+a target false-accept rate of 0.1 percent on the reference benchmark, and it
+must be recalibrated on real tenant data. The same threshold value must be used
+by the local cache and the central server, or a cache hit and a server decision
+could disagree.
+
+The honest description of the open-set behaviour is "calibrated top-1 reject":
+the system returns "unknown" when the best score is below the threshold. It does
+not implement a full open-set detection-and-identification-rate evaluation.
+
+--------------------------------------------------------------------------------
+6.8 HASHING (SHA-256) AND DUPLICATE PREVENTION
+--------------------------------------------------------------------------------
+
+SHA-256 is a cryptographic hash function that turns any input into a
+fixed-length 64-character hexadecimal fingerprint. Even a one-byte change
+produces a completely different fingerprint, and it is practically impossible to
+find two different inputs with the same fingerprint.
+
+The project uses hashes in several places:
+
+  1. Image hash: SHA-256 of the raw image file bytes, computed on the client at
+     enrolment. The central database enforces uniqueness per tenant so the same
+     image cannot be enrolled twice.
+
+  2. Embedding hash: SHA-256 of the canonical little-endian 32-bit
+     floating-point bytes of the embedding vector. The database enforces
+     uniqueness per tenant so the same face embedding cannot be enrolled twice,
+     even if the image bytes differ slightly.
+
+  3. Cache key: the embedding hash identifies a cached row, together with the
+     tenant and model.
+
+Deduplication by content hash, rather than by file name, is deliberate: two
+files with different names but identical content still collide correctly.
+
+Canonical encoding matters: converting the vector to little-endian 32-bit
+floating-point and making it contiguous guarantees that every machine produces
+identical bytes, and therefore identical hashes, for the same vector.
+
+--------------------------------------------------------------------------------
+6.9 32-BIT FLOATING-POINT STORAGE (BLOB)
+--------------------------------------------------------------------------------
+
+An embedding of 512 dimensions is stored as 512 little-endian 32-bit
+floating-point numbers. Each number uses four bytes, so one embedding uses:
+
+    512 * 4 bytes = 2048 bytes
+
+Storing vectors as binary large objects, instead of as text, keeps the database
+small and lets the program rebuild the NumPy matrix quickly by reading the bytes
+directly. All tenant vectors are loaded once into a contiguous matrix (one row
+per identity), and recognition reuses that matrix until the gallery version
+changes or the cache time-to-live expires. The program never runs a database
+query for every frame.
+
+--------------------------------------------------------------------------------
+6.10 TENANT ISOLATION WITH JSON WEB TOKENS
+--------------------------------------------------------------------------------
+
+A JSON Web Token has three parts separated by dots:
+
+    header.payload.signature
+
+The header names the signing algorithm. The payload carries claims, which are
+statements such as the tenant identifier and the expiry time. The signature is
+computed over the header and payload with a secret key. If anyone changes the
+payload, the signature no longer matches and the token is rejected.
+
+This project accepts either:
+  - a shared secret with symmetric algorithms such as HMAC-SHA256 (the code uses
+    the name HS256), or
+  - a public key fetched from a JSON Web Key Set address with asymmetric
+    algorithms such as RS256 and ES256.
+
+The tenant identifier is read only from the token claim. The server then checks
+that the tenant exists in the tenant table. Any tenant value supplied in a
+request body or query is ignored. This is what guarantees that one tenant can
+never read or affect another tenant's identities or events.
+
+--------------------------------------------------------------------------------
+6.11 WEBHOOK SIGNING WITH HMAC-SHA256
+--------------------------------------------------------------------------------
+
+HMAC (Hashed Message Authentication Code) combines a secret key with a message
+to produce a signature that proves both the authenticity and the integrity of
+the message.
+
+For the webhook, the exact request body bytes are hashed with SHA-256 keyed by
+the webhook secret:
+
+    signature = HMAC_SHA256(secret, body)
+
+The signature is sent in a header as "sha256=<hexadecimal digest>". The receiver
+computes the same value with the shared secret and compares it. If the body was
+altered in transit, the values differ and the receiver rejects the message.
+
+--------------------------------------------------------------------------------
+6.12 CROSS-ORIGIN RESOURCE SHARING
+--------------------------------------------------------------------------------
+
+An "origin" is the combination of scheme, host, and port, for example
+http://127.0.0.1:8765. Cross-origin resource sharing controls whether a page from
+one origin may call an interface on another origin.
+
+This project configures an explicit allowlist of origins rather than a wildcard.
+It permits the methods GET, POST, and OPTIONS, permits the Authorization and
+Content-Type headers, exposes the X-Gallery-Version response header, and allows
+credentials. Because credentials are allowed, a wildcard origin is forbidden by
+the standard, which is another reason the allowlist is explicit.
+
+A "preflight" is an automatic OPTIONS request that a browser sends before a
+cross-origin request that uses custom headers, to ask the server whether the
+real request is allowed. The middleware answers this automatically; the project
+does not add a custom OPTIONS route that could shadow it.
+
+Even though the visible interface is Tkinter and not a browser, the allowlist is
+kept as defence in depth for any other client that calls the interfaces.
+
+--------------------------------------------------------------------------------
+6.13 SQLITE WRITE-AHEAD LOGGING AND FOREIGN KEYS
+--------------------------------------------------------------------------------
+
+Write-Ahead Logging is a SQLite mode that records changes in a separate log file
+before merging them into the main database file. It improves crash resilience
+and lets readers continue while a writer is active. The project enables it on
+both the central database and the local cache.
+
+Foreign keys are database constraints that ensure a value in one table refers to
+an existing row in another table. Enabling foreign keys prevents orphan records,
+such as an event that refers to a non-existent tenant. A busy timeout makes a
+connection wait, instead of failing immediately, when another connection holds a
+lock.
+
+--------------------------------------------------------------------------------
+6.14 GALLERY VERSION AND TIME-TO-LIVE
+--------------------------------------------------------------------------------
+
+A gallery version is an integer that increases every time an identity is added to
+a tenant. It is a cheap way to tell clients and the server's own in-memory cache
+that the gallery has changed.
+
+The server reloads a tenant's gallery matrix only when:
+  - the version has changed, or
+  - the cached copy is older than the configured time-to-live (default 30
+    seconds).
+
+The client uses the same idea: a cached recognition result is trusted only when
+its gallery version matches the version the client currently believes is
+current. This prevents a client from returning a stale identity after new people
+have been enrolled. A multi-process kiosk setup relies on polling the gallery
+version periodically within the time-to-live window.
+
+--------------------------------------------------------------------------------
+6.15 EVALUATION METRICS (INHERITED FROM THE BENCHMARK PROJECT)
+--------------------------------------------------------------------------------
+
+These metrics are used in offline reports and explain why the default threshold
+exists. They are not computed on the live request path.
+
+Chance level
+  The accuracy a random guess would achieve. For a gallery of N people it is
+  1/N. For the 130-person SCFace gallery it is 1/130, about 0.77 percent. Always
+  state the chance level next to any accuracy number, because a high accuracy
+  can still be close to chance when there are few people.
+
+False Accept Rate (FAR)
+  The fraction of impostor comparisons that are incorrectly accepted as a
+  match. A target FAR of 0.1 percent means that, among one thousand comparisons
+  of different people, about one is wrongly accepted.
+
+False Reject Rate (FRR)
+  The fraction of genuine comparisons that are incorrectly rejected.
+
+True Accept Rate (TAR) at a given FAR
+  The fraction of genuine comparisons correctly accepted when the threshold is
+  chosen so that the false accept rate equals the stated value. "TAR at FAR
+  equals 0.1 percent" is a common summary.
+
+Equal Error Rate (EER)
+  The threshold at which the false accept rate equals the false reject rate. A
+  lower value is better.
+
+Area Under the Curve (AUC)
+  The area under the receiver-operating-characteristic curve, which plots true
+  accepts against false accepts across all thresholds. A value of one is
+  perfect; 0.5 is random.
+
+Rank-1 accuracy
+  In a one-to-many search, the fraction of probes whose correct identity is the
+  single best match.
+
+Average Precision (AP)
+  A summary of the precision-recall curve. It is not directly comparable with
+  AUC at a low base rate such as 0.77 percent, so AP should only be compared
+  between models, not against AUC.
+
+--------------------------------------------------------------------------------
+6.16 LATENCY
+--------------------------------------------------------------------------------
+
+The pipeline measures latency with a high-resolution performance counter from
+the start of infer_frame to the end:
+
+    latency_ms = (end_time - start_time) * 1000
+
+The reference benchmark numbers (about 11 milliseconds for the detector and
+about 201 milliseconds for the embedder, roughly 212 milliseconds in total, or
+about 4.7 frames per second) are from the benchmark machine, not from a kiosk.
+The README notes that on the current development machine a live frame takes
+about one second. Always measure on the actual kiosk hardware before claiming
+real-time performance. A local cache hit skips both the pipeline and the
+network, so it adds essentially no latency.
+
+--------------------------------------------------------------------------------
+6.17 LETTERBOXING (LIVE VIDEO DISPLAY)
+--------------------------------------------------------------------------------
+
+Letterboxing fits an image into a display area while preserving its aspect
+ratio, adding black bars where needed. The scale factor is:
+
+    scale = min(panel_width / frame_width, panel_height / frame_height)
+    displayed_width  = round(frame_width  * scale)
+    displayed_height = round(frame_height * scale)
+
+The image is then centred on a black canvas of the panel size. This avoids
+cropping (losing part of the frame) and stretching (distorting faces), which
+would make the operator's judgement unreliable.
+
+--------------------------------------------------------------------------------
+6.18 WHY THE CROP COMES FROM THE CLIENT, NOT THE SERVER
+--------------------------------------------------------------------------------
+
+Because the central server never receives image pixels, it is physically unable
+to return a crop. The client-side pipeline creates the aligned crop during the
+same inference call that produces the embedding, and the Tkinter interface
+simply displays that crop. This is a direct consequence of the privacy design:
+the image stays on the kiosk, and only the number list travels to the server.
+
+--------------------------------------------------------------------------------
+SECTION 7. CONFIGURATION REFERENCE
+--------------------------------------------------------------------------------
+
+These environment variables control the system. Values not set fall back to the
+defaults in the code.
+
+CENTRAL BACKEND
+  JWT_SECRET or JWKS_URL       Signing secret, or the address of the public key
+                               set.
+  JWT_AUDIENCE, JWT_ISSUER     Optional token audience and issuer checks.
+  JWT_TENANT_CLAIM             Name of the token claim holding the tenant
+                               (default "tenant_id").
+  DB_PATH                      Path to the central SQLite database.
+  CORS_ALLOW_ORIGINS           Comma-separated explicit origin allowlist.
+  ACTIVE_EMBEDDER              Expected embedder name (default
+                               "arcface_buffalo_l").
+  EXPECTED_DIM                 Expected embedding dimension (default 512).
+  PREPROCESS_SIGNATURE         Expected preprocessing label (default
+                               "arcface_112_rgb_mean127.5_std127.5_v1").
+  COSINE_THRESHOLD             Decision threshold (effective default 0.42).
+  EMBEDDING_NORM_TOLERANCE     Allowed deviation of vector length from one
+                               (default 0.01).
+  CHANCE_LEVEL                 Reported chance level (default "1/130").
+  WEBHOOK_URL                  Destination address; empty means log only.
+  WEBHOOK_SECRET               Signing secret for webhook bodies.
+  WEBHOOK_TIMEOUT_MS           Per-attempt timeout in milliseconds.
+  WEBHOOK_MAX_RETRIES          Maximum delivery attempts.
+  WEBHOOK_BACKOFF_BASE_SECONDS Base delay for exponential backoff.
+  GALLERY_VERSION_TTL_SECONDS  How long an in-memory gallery copy may be reused.
+
+CLIENT SIDE
+  CLIENT_INFERENCE_HOST        Loopback bind address (must be 127.0.0.1,
+                               localhost, or ::1).
+  CLIENT_INFERENCE_PORT        Loopback port (default 8765).
+  CLIENT_MODEL_DIR             Directory containing the model files.
+  CLIENT_CACHE_DB              Path to the local cache database.
+  CLIENT_SHORT_SIDE            Detector short-side size (default 320).
+  CLIENT_CORS_ALLOW_ORIGINS    Explicit client origin allowlist.
+  CENTRAL_API_URL              Base address of the central backend.
+  CLIENT_JWT                   Token attached as a Bearer header to the central
+                               backend.
+  CLIENT_TENANT_ID             Local cache key tenant (the backend still trusts
+                               only the token claim).
+  CLIENT_DETECTOR_ID           Detector to use (default "scrfd_500m").
+  CLIENT_EMBEDDER_ID           Embedder to use (default "arcface_buffalo_l").
+  EXPECTED_DIM                 Expected embedding dimension.
+  PREPROCESS_SIGNATURE         Expected preprocessing label.
+  COSINE_THRESHOLD             Local cache decision threshold (must match the
+                               central backend).
+  ONNX_NUM_THREADS             Number of central-processing-unit threads for
+                               model execution.
+
+--------------------------------------------------------------------------------
+SECTION 8. IMPORTANT CONSTRAINTS AND KNOWN CAVEATS
+--------------------------------------------------------------------------------
+
+  1. The central backend must never load or receive image pixels. Only embeddings
+     and metadata cross the network boundary.
+  2. The client pipeline is stateless with respect to identity: it holds no
+     gallery, no tenant, and no token.
+  3. The same threshold value must be used by the local cache and the central
+     server, or their decisions can disagree.
+  4. The threshold 0.42 is a placeholder and must be recalibrated on real tenant
+     data. The realistic target is a false accept rate near 0.1 percent.
+  5. Colour order must be verified before switching models. The wrong order
+     produces valid-looking but weak embeddings.
+  6. The reported benchmark latency is from the reference machine, not from a
+     kiosk. Measure on the target hardware.
+  7. Emergency open-set support is simplified to a calibrated top-1 rejection
+     ("unknown" below the threshold); it is not a full open-set evaluation.
+  8. The webhook address and secret are placeholders until supplied. Until then,
+     deliveries are logged and left pending.
+  9. The optional reference project is read-only and never on the request path.
+     If it is absent, the documented constants remain authoritative.
+  10. Original photographs are not retained by the central backend. The local
+      pipeline sees a frame only for the duration of one inference call and
+      returns the aligned crop to the interface.
+
+================================================================================
+END OF FILE
+================================================================================

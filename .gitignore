@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv311/
+.venv/
+venv/
+
+# Local data and model weights
+backend/data/
+client_side/data/
+client_side/models/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
